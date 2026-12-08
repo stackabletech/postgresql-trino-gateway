@@ -127,6 +127,11 @@ trino:
   catalog: memory
   schema: default
 
+  # Use the PG client's database name (e.g. Power BI's "Database" field)
+  # as the Trino catalog for that connection. `catalog` stays the fallback
+  # for clients that send no database.
+  catalogFromDatabase: false
+
   # Default Trino user when client auth is disabled (see auth.enabled).
   user: trino
 

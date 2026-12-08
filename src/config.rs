@@ -98,4 +98,11 @@ pub struct Config {
     /// Each in-flight connection holds one slot until its task ends.
     #[arg(long, default_value_t = 256)]
     pub max_connections: usize,
+
+    /// Use the PG client's `database` startup parameter as the Trino
+    /// catalog for that connection, falling back to `--trino-catalog` when
+    /// the client sends none. Lets BI tools pick a catalog through their
+    /// "Database" field.
+    #[arg(long, default_value_t = false, num_args = 0..=1, default_missing_value = "true", action = ArgAction::Set)]
+    pub catalog_from_database: bool,
 }

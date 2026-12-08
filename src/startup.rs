@@ -141,8 +141,10 @@ impl StartupHandler for GatewayStartupHandler {
                         .await?;
                 } else {
                     // No auth — create Trino client immediately and finish.
-                    let trino_client = Arc::new(self.build_trino_client(None, None)?);
-                    self.establish_session(client, trino_client, None).await?;
+                    let config = self.session_config(client.metadata().get("database"));
+                    let trino_client = Arc::new(build_trino_client(&config, None, None)?);
+                    self.establish_session(client, trino_client, None, config)
+                        .await?;
                 }
             }
             PgWireFrontendMessage::PasswordMessageFamily(pwd) => {
@@ -154,8 +156,9 @@ impl StartupHandler for GatewayStartupHandler {
                 let user = client.metadata().get("user").cloned().unwrap_or_default();
 
                 // Build Trino client with the PG client's credentials.
+                let config = self.session_config(client.metadata().get("database"));
                 let trino_client =
-                    self.build_trino_client(Some(&user), Some(&password.password))?;
+                    build_trino_client(&config, Some(&user), Some(&password.password))?;
 
                 // Validate credentials by running a lightweight query against
                 // Trino. We reject the PG connection here on any failure
@@ -180,7 +183,7 @@ impl StartupHandler for GatewayStartupHandler {
                     return Err(PgWireError::InvalidPassword(user));
                 }
 
-                self.establish_session(client, Arc::new(trino_client), Some(user.as_str()))
+                self.establish_session(client, Arc::new(trino_client), Some(user.as_str()), config)
                     .await?;
             }
             _ => {
@@ -213,6 +216,7 @@ impl GatewayStartupHandler {
         client: &mut C,
         trino_client: Arc<trino_rust_client::Client>,
         user: Option<&str>,
+        config: Arc<Config>,
     ) -> PgWireResult<()>
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
@@ -225,7 +229,7 @@ impl GatewayStartupHandler {
             session::register_cancel(pid, secret_key.clone(), Arc::clone(&trino_client));
         client.session_extensions().insert(ConnectionState {
             trino_client,
-            config: self.config.clone(),
+            config,
             portals: Default::default(),
             active_query_id,
             cancel_key: (pid, secret_key),
@@ -240,36 +244,86 @@ impl GatewayStartupHandler {
         Ok(())
     }
 
-    /// Build a Trino client, optionally with Basic auth credentials from the PG client.
-    fn build_trino_client(
-        &self,
-        user: Option<&str>,
-        password: Option<&str>,
-    ) -> PgWireResult<trino_rust_client::Client> {
-        let trino_user = user.unwrap_or(&self.config.trino_user);
-
-        let mut builder =
-            trino_rust_client::ClientBuilder::new(trino_user, &self.config.trino_host)
-                .port(self.config.trino_port)
-                .catalog(&self.config.trino_catalog)
-                .schema(&self.config.trino_schema);
-
-        if self.config.trino_ssl {
-            builder = builder.secure(true);
+    /// Per-connection config. With `--catalog-from-database`, a non-empty
+    /// client `database` replaces `trino_catalog`, so both the Trino session
+    /// and `current_database()` reflect the catalog the client asked for.
+    fn session_config(&self, database: Option<&String>) -> Arc<Config> {
+        match database {
+            Some(db) if self.config.catalog_from_database && !db.is_empty() => {
+                let mut config = (*self.config).clone();
+                config.trino_catalog.clone_from(db);
+                Arc::new(config)
+            }
+            _ => Arc::clone(&self.config),
         }
-        if self.config.trino_tls_no_verify {
-            builder = builder.no_verify(true);
-        }
+    }
+}
 
-        // Forward PG credentials to Trino as Basic auth
-        if let Some(pw) = password {
-            builder = builder
-                .auth(Auth::new_basic(trino_user, Some(pw)))
-                .auth_http_insecure(self.config.trino_allow_plaintext_auth);
-        }
+/// Build a Trino client, optionally with Basic auth credentials from the PG client.
+fn build_trino_client(
+    config: &Config,
+    user: Option<&str>,
+    password: Option<&str>,
+) -> PgWireResult<trino_rust_client::Client> {
+    let trino_user = user.unwrap_or(&config.trino_user);
 
-        builder
-            .build()
-            .map_err(|e| PgWireError::ApiError(Box::new(e)))
+    let mut builder = trino_rust_client::ClientBuilder::new(trino_user, &config.trino_host)
+        .port(config.trino_port)
+        .catalog(&config.trino_catalog)
+        .schema(&config.trino_schema);
+
+    if config.trino_ssl {
+        builder = builder.secure(true);
+    }
+    if config.trino_tls_no_verify {
+        builder = builder.no_verify(true);
+    }
+
+    // Forward PG credentials to Trino as Basic auth
+    if let Some(pw) = password {
+        builder = builder
+            .auth(Auth::new_basic(trino_user, Some(pw)))
+            .auth_http_insecure(config.trino_allow_plaintext_auth);
+    }
+
+    builder
+        .build()
+        .map_err(|e| PgWireError::ApiError(Box::new(e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    fn handler(args: &[&str]) -> GatewayStartupHandler {
+        let mut argv = vec!["test", "--trino-catalog", "fallback"];
+        argv.extend_from_slice(args);
+        GatewayStartupHandler {
+            config: Arc::new(Config::parse_from(argv)),
+        }
+    }
+
+    #[test]
+    fn database_selects_catalog_when_enabled() {
+        let h = handler(&["--catalog-from-database"]);
+        let db = "sales".to_owned();
+        assert_eq!(h.session_config(Some(&db)).trino_catalog, "sales");
+    }
+
+    #[test]
+    fn falls_back_to_configured_catalog() {
+        let enabled = handler(&["--catalog-from-database"]);
+        let empty = String::new();
+        assert_eq!(enabled.session_config(None).trino_catalog, "fallback");
+        assert_eq!(
+            enabled.session_config(Some(&empty)).trino_catalog,
+            "fallback"
+        );
+
+        let disabled = handler(&[]);
+        let db = "sales".to_owned();
+        assert_eq!(disabled.session_config(Some(&db)).trino_catalog, "fallback");
     }
 }

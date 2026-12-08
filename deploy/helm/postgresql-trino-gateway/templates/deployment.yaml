@@ -77,6 +77,9 @@ spec:
             {{- if .Values.trino.allowPlaintextAuth }}
             - --trino-allow-plaintext-auth
             {{- end }}
+            {{- if .Values.trino.catalogFromDatabase }}
+            - --catalog-from-database
+            {{- end }}
             {{- if .Values.auth.enabled }}
             - --auth
             {{- end }}

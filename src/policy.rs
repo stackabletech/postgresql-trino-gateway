@@ -223,6 +223,7 @@ mod tests {
             auth,
             allow_insecure_listener: false,
             max_connections: 256,
+            catalog_from_database: false,
         }
     }
 

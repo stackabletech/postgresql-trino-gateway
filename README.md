@@ -107,6 +107,7 @@ will be forwarded over plain HTTP. Without it, startup fails.
 | `--auth` | off | Require password from PG clients |
 | `--allow-insecure-listener` | off | Permit `--auth=false` on a non-loopback bind |
 | `--max-connections` | `256` | Concurrent connection cap |
+| `--catalog-from-database` | off | Use the client's database name (e.g. Power BI's "Database" field) as the Trino catalog for that connection; falls back to `--trino-catalog` |
 | `--tls-cert` | none | PEM cert chain for the PG listener (requires `--tls-key`) |
 | `--tls-key` | none | PEM private key for the PG listener (requires `--tls-cert`) |
 

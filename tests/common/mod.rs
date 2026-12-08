@@ -62,6 +62,7 @@ pub fn test_config() -> Config {
         auth: false,
         allow_insecure_listener: false,
         max_connections: 256,
+        catalog_from_database: false,
     }
 }
 
@@ -94,5 +95,6 @@ pub fn trino_config() -> Option<Config> {
         auth: false,
         allow_insecure_listener: false,
         max_connections: 256,
+        catalog_from_database: false,
     })
 }
